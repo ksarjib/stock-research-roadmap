@@ -353,7 +353,7 @@ def get_stock_data(ticker):
 
     gc = rate_growth(growth)[0] if growth is not None else "gray"
     add("Revenue & Growth", "Are sales growing?", gc,
-        f"Year-over-year sales growth   {growth:+.1%}" if growth is not None else "Sales growth unavailable",
+        f"Sales growth · {'Latest 12 months vs prior 12 months' if source == 'Finnhub' else 'Year over year'}   {growth:+.1%}" if growth is not None else "Sales growth unavailable",
         f"For every $100 in sales a year earlier, the company now reports about ${100*(1+growth):,.2f} over the comparable period." if growth is not None else "Compare revenue for matching periods in two annual reports. Sales are the money customers pay before costs.",
         "This screen flags growth of at least 10% as positive and falling sales as a concern. Check whether higher prices or more orders drove the change.")
 
@@ -375,7 +375,7 @@ def get_stock_data(ticker):
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
     if sec.get("history"):
-        bubbles[1]["answer"] += "\n\nSEC annual sales · Fiscal year ended\n" + "\n".join(sec["history"])
+        bubbles[1]["answer"] += "\n\nSeparate comparison · SEC annual sales by fiscal year end\n" + "\n".join(sec["history"])
         bubbles[1]["url"] = sec["annual"]
         bubbles[0]["url"] = sec["annual"]
     debt = sec.get("de", debt)
@@ -400,7 +400,7 @@ def get_stock_data(ticker):
     if sec.get("url"):
         card["url"] = sec["url"]
         card["answer"] += "\n\n" + "\n".join([sec["label"]] + sec["lines"])
-        card["details"] = " · ".join(["Current ratio from " + ("SEC" if "ratio" in sec else source)] if current_ratio is not None else []) + ("  Debt ratio from SEC." if "de" in sec else "") + "  " + card["details"]
+        card["details"] = ("Current ratio from " + ("SEC" if "ratio" in sec else source) + ". " if current_ratio is not None else "") + ("  Debt ratio from SEC." if "de" in sec else "") + "  " + card["details"]
     else:
         card["details"] = sec.get("notice","SEC balance sheet unavailable. ") + card["details"]
     add("Valuation", "How much do investors pay for earnings?", vc,
