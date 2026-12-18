@@ -53,6 +53,12 @@
 #modalDetails,#modalReason{color:#cbd5e1;font-size:14px;line-height:1.6}
 .modal{max-height:82dvh;padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 .bubble{flex-shrink:0}
+#lesson{margin-top:18px;padding:15px;border:1px solid #385263;border-radius:16px;background:#132234}
+#ask{width:100%;min-height:44px;background:#99f6e4;color:#103733;font-weight:700;border-radius:11px;font-size:15px}
+#ask:disabled{opacity:.7}
+#lesson small{display:block;color:#a9bdd1;margin-top:9px;line-height:1.5}
+#insight h4{font-weight:650;font-size:14px;color:#99f6e4;margin:12px 0 3px}
+#insight p{font-size:15px;line-height:1.55;overflow-wrap:anywhere}
 </style>
 </head>
 <body class="min-h-screen">
@@ -106,6 +112,11 @@
         <p class="font-semibold text-slate-300">In plain English</p>
         <p id="modalReason" class="text-slate-400 mt-1"></p>
         <p id="modalDetails" class="text-slate-500 text-xs mt-2"></p>
+        <section id="lesson">
+          <button id="ask" type="button">Explain this step with AI</button>
+          <div id="insight" aria-live="polite"></div>
+          <small>Uses this company’s research data with NVIDIA via Vercel. AI can make mistakes. Check the filing below.</small>
+        </section>
         <a id="filings" class="block mt-4 text-sky-300 underline" target="_blank" rel="noopener noreferrer">Check company filings on SEC EDGAR ↗</a>
       </div>
     </div>
@@ -144,6 +155,7 @@ async function research() {
     stockHeader.classList.remove('hidden');
     document.getElementById('filings').dataset.base='https://www.sec.gov/edgar/browse/?CIK='+encodeURIComponent(data.ticker);
     currentBubbles = data.bubbles;
+    currentBubbles.forEach(card=>card.ticker=data.ticker);
     renderRoadmap(data.bubbles);
   } catch (err) {
     roadmap.innerHTML = '';
@@ -194,7 +206,46 @@ function renderRoadmap(bubbles) {
   });
 }
 
+let activeCard;
+function tutor(b) {
+  const ask=document.getElementById('ask'), box=document.getElementById('insight');
+  box.replaceChildren();
+  ask.hidden=!!b.lesson;
+  ask.disabled=!!b.loading;
+  ask.textContent=b.loading?'Reading this step…':b.error?'Try AI again':'Explain this step with AI';
+  if(b.error) box.textContent=b.error;
+  if(b.lesson){
+    for(const [key,title] of [['meaning','Why it matters'],['risk','What could go wrong'],['check','What to check next']]){
+      const heading=document.createElement('h4'), text=document.createElement('p');
+      heading.textContent=title;
+      text.textContent=b.lesson[key];
+      box.append(heading,text);
+    }
+  }
+  ask.onclick=async()=>{
+    if(b.loading)return;
+    b.loading=true;
+    b.error='';
+    tutor(b);
+    try{
+      const response=await fetch('/api/stock?ticker='+encodeURIComponent(b.ticker)+'&step='+b.id,
+        {method:'POST',headers:{'X-Roadmap':'explain'}});
+      const data=await response.json();
+      if(!response.ok) b.error=data.error+(data.code?' ('+data.code+')':'');
+      else b.lesson=data;
+    }catch{b.error='Could not load an explanation. Please retry.'}
+    finally{
+      b.loading=false;
+      if(activeCard===b){
+        tutor(b);
+        document.getElementById('lesson').scrollIntoView({block:'nearest'});
+      }
+    }
+  };
+}
 function openModal(b) {
+  activeCard=b;
+  tutor(b);
   const filing = document.getElementById('filings');
   filing.href = b.url || filing.dataset.base;
   filing.textContent = b.url ? (b.id === 4 ? 'Open balance sheet filing ↗' : 'Open latest annual filing ↗') : 'Check company filings on SEC EDGAR ↗';
@@ -213,6 +264,7 @@ function openModal(b) {
 function closeModal(e) {
   if (e && e.target !== document.getElementById('modalBackdrop') && e.type !== 'click') return;
   document.getElementById('modalBackdrop').classList.add('hidden');
+  activeCard=null;
   document.body.style.overflow = '';
 }
 
