@@ -446,6 +446,8 @@ def get_stock_data(ticker):
         "bubbles": bubbles
     }, 200
 
+from contextvars import ContextVar
+runtime_identity = ContextVar("runtime_identity", default=None)
 from collections import deque
 ai_calls = deque()
 ai_lock = Lock()
@@ -453,7 +455,7 @@ MODEL = "nvidia/nemotron-3.5-lightning-free"
 
 @lru_cache(maxsize=256)
 def teach(evidence, hour):
-    token = os.getenv("VERCEL_OIDC_TOKEN") or os.getenv("AI_GATEWAY_API_KEY")
+    token = runtime_identity.get() or os.getenv("VERCEL_OIDC_TOKEN") or os.getenv("AI_GATEWAY_API_KEY")
     if not token:
         raise ValueError("auth")
     with ai_lock:
@@ -517,7 +519,11 @@ class handler(BaseHTTPRequestHandler):
             data, status = get_stock_data(ticker)
             if status != 200:
                 return reply(status,data)
-            result = teach(evidence_for(data,int(step)), int(time.time()//3600))
+            context = runtime_identity.set(self.headers.get("x-vercel-oidc-token"))
+            try:
+                result = teach(evidence_for(data,int(step)), int(time.time()//3600))
+            finally:
+                runtime_identity.reset(context)
             return reply(200,result)
         except Exception as exc:
             code = str(exc) if re.fullmatch(r"gateway-\d{3}|auth|busy|format",str(exc)) else "temporary"
