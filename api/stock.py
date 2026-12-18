@@ -109,6 +109,10 @@ cooldown = 0
 def cached(path, ticker, window):
     global cooldown
     params = {"symbol": ticker}
+    if path.startswith("stock/financials-reported:"):
+        path, freq = path.split(":")
+        params.update(freq=freq)
+        params["from"] = str(date.today()-timedelta(days=2200 if freq=="annual" else 430))
     if path == "stock/metric":
         params.update(metric="all")
     if path == "company-news":
@@ -127,6 +131,8 @@ def cached(path, ticker, window):
         raise ValueError("No data")
     if path == "company-news":
         return data[:5]
+    if path == "stock/financials-reported":
+        return compact_reports(data)
     return data
 
 def fetch(path, symbol, ttl):
@@ -243,6 +249,42 @@ def filing(cik, window):
     data = sec_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
     return extract(data["facts"]["us-gaap"],cik)
 
+def compact_reports(data):
+    result = []
+    for item in data.get("data") or []:
+        acc = item.get("accessNumber") or item.get("accessionNumber") or ""
+        cik = str(item.get("cik") or data.get("cik") or "")
+        if not cik.isdigit() or not acc:
+            continue
+        report = item.get("report") or {}
+        for section in ("bs", "ic"):
+            for line in report.get(section) or []:
+                key = line.get("concept","").split("_")[-1].split(":")[-1]
+                if line.get("unit","").lower() != "usd":
+                    continue
+                row = dict(form=item.get("form"),accn=acc, end=(item.get("endDate") or "")[:10],
+                           filed=(item.get("filedDate") or "")[:10],val=line.get("value"))
+                if section == "ic":
+                    row["start"] = (item.get("startDate") or "")[:10]
+                result.append((int(cik),key,row))
+    return result
+
+def reported(symbol):
+    tags = {}
+    cik = None
+    for freq in ("quarterly","annual"):
+        for issuer, key, row in fetch("stock/financials-reported:"+freq,symbol,21600) or []:
+            if cik is None:
+                cik = issuer
+            if cik == issuer:
+                tags.setdefault(key,{"units":{"USD":[]}})["units"]["USD"].append(row)
+    if not cik:
+        return {}
+    out = extract(tags,cik)
+    if "label" in out:
+        out["label"] += " · via Finnhub"
+    return out
+
 def edgar(ticker):
     stage = "ticker lookup"
     try:
@@ -327,6 +369,11 @@ def get_stock_data(ticker):
         "The screen uses 20% or higher for green and below 10% for red. Compare similar companies because margins vary by industry.")
 
     sec = edgar(ticker)
+    if source == "Finnhub" and not sec.get("url"):
+        try:
+            sec = reported(ticker) or sec
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
     if sec.get("history"):
         bubbles[1]["answer"] += "\n\nSEC annual sales · Fiscal year ended\n" + "\n".join(sec["history"])
         bubbles[1]["url"] = sec["annual"]
