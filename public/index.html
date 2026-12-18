@@ -113,9 +113,9 @@
         <p id="modalReason" class="text-slate-400 mt-1"></p>
         <p id="modalDetails" class="text-slate-500 text-xs mt-2"></p>
         <section id="lesson">
-          <button id="ask" type="button">Explain this step with AI</button>
+          <button id="ask" type="button">Explore risks and next steps</button>
           <div id="insight" aria-live="polite"></div>
-          <small>Uses this company’s research data with NVIDIA via Vercel. AI can make mistakes. Check the filing below.</small>
+          <small>Requests an AI explanation from NVIDIA via Vercel using company research data. AI can make mistakes. Check the filing below.</small>
         </section>
         <a id="filings" class="block mt-4 text-sky-300 underline" target="_blank" rel="noopener noreferrer">Check company filings on SEC EDGAR ↗</a>
       </div>
@@ -207,18 +207,37 @@ function renderRoadmap(bubbles) {
 }
 
 let activeCard;
+function guide(b) {
+  const lessons = [
+    ['Sales come from what customers pay for. A company can have a lasting advantage if switching suppliers is costly or its products are hard to replace.', 'Dependence on one customer can make a lost contract especially painful.', 'In the annual report, look up major customers. How much revenue comes from the largest one?'],
+    [b.color==='green'?'Fast sales growth can come from more orders, higher prices or a recent acquisition. The total alone cannot tell you which.':'Separate how many units the company sold from how much it charged. These can move in opposite directions.', 'A weak previous year can make the growth percentage look unusually high.', 'Look for volume and selling prices in management’s discussion. Which changed more?'],
+    ['A business can earn more on each sale by charging more or spending less. Compare gross and net margins to see where costs matter.', 'One-time gains or tax benefits can make profit look unusually strong.', 'In the income statement, did operating profit improve alongside net income?'],
+    ['The timing of cash matters. Compare cash on hand with upcoming payments before counting on inventory or unpaid invoices.', 'Slow collections can leave a profitable company short of cash.' + (b.color==='gray'?' Unverified debt is different from zero debt.':''), 'Look at the debt footnote. How much comes due in the next year and what cash can cover it?'],
+    ['Price divided by annual earnings shows how much investors pay for past profits. Compare companies with similar business models.', 'If earnings drop by half while the price stays flat, the P/E doubles. A low multiple can be misleading.', 'Check the last three annual reports. Was the latest profit unusually high or low?'],
+    ['Ratings summarize opinions. Comparing changes over time tells you more than a single count.', 'Analysts may share assumptions or have published before the latest earnings report.', 'Compare the rating dates with the latest earnings release. What new information came out afterward?'],
+    ['Separate events about the company from moves across its industry. Ask whether an event changes sales, expenses or cash.', 'Multiple headlines may repeat one announcement. They are not independent confirmation.', 'Find the original announcement in investor relations or an 8-K. Did management change its forecast?'],
+    ['This summary combines a few measurements. Growth and profit can improve together while cash flow weakens.', 'The score leaves out missing figures. It also cannot measure customer loyalty or competitive pressure.', 'Compare net income with operating cash flow in the annual report. What explains the difference?']
+  ];
+  const [meaning,risk,check]=lessons[b.id-1];
+  return {meaning,risk,check};
+}
 function tutor(b) {
   const ask=document.getElementById('ask'), box=document.getElementById('insight');
   box.replaceChildren();
   ask.hidden=!!b.lesson;
   ask.disabled=!!b.loading;
-  ask.textContent=b.loading?'Reading this step…':b.error?'Try AI again':'Explain this step with AI';
-  if(b.error) box.textContent=b.error;
-  if(b.lesson){
+  ask.textContent=b.loading?'Reading this step…':b.error?'Retry live AI':'Explore risks and next steps';
+  if(b.error) {
+    const notice=document.createElement('small');
+    notice.textContent='Built-in guide · Live AI is unavailable. These prompts use the selected topic and rating.';
+    box.append(notice);
+  }
+  if(b.lesson || b.error){
+    const lesson=b.lesson || guide(b);
     for(const [key,title] of [['meaning','Why it matters'],['risk','What could go wrong'],['check','What to check next']]){
       const heading=document.createElement('h4'), text=document.createElement('p');
       heading.textContent=title;
-      text.textContent=b.lesson[key];
+      text.textContent=lesson[key];
       box.append(heading,text);
     }
   }
@@ -231,7 +250,7 @@ function tutor(b) {
       const response=await fetch('/api/stock?ticker='+encodeURIComponent(b.ticker)+'&step='+b.id,
         {method:'POST',headers:{'X-Roadmap':'explain'}});
       const data=await response.json();
-      if(!response.ok) b.error=data.error+(data.code?' ('+data.code+')':'');
+      if(!response.ok) b.error=true;
       else b.lesson=data;
     }catch{b.error='Could not load an explanation. Please retry.'}
     finally{
