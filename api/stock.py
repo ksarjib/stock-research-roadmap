@@ -29,6 +29,8 @@ def rate_margins(margin):
 def rate_debt(de):
     if de is None:
         return "orange", "Debt data unavailable"
+    if de < 0:
+        return "orange", "Negative ratio requires equity review"
     if de < 50:
         return "green", f"Low debt-to-equity of {de:.1f}"
     elif de < 100:
@@ -39,6 +41,8 @@ def rate_debt(de):
 def rate_pe(pe, forward_pe=None):
     if pe is None:
         return "orange", "PE data unavailable"
+    if pe <= 0:
+        return "orange", "Nonpositive P/E cannot indicate cheapness"
     if pe < 20:
         color = "green"
         reason = f"Attractive trailing PE of {pe:.1f}"
@@ -53,7 +57,9 @@ def rate_pe(pe, forward_pe=None):
     return color, reason
 
 def rate_analyst(rec, current, target):
-    rec = (rec or "hold").lower()
+    if not rec or rec == "none":
+        return "orange", "Analyst data unavailable"
+    rec = rec.lower()
     upside = None
     if current and target:
         upside = (target - current) / current * 100
@@ -87,9 +93,81 @@ def aggregate_rating(colors):
     else:
         return "red", "Several concerns flagged — higher risk"
 
+import os
+import time
+from datetime import date, timedelta
+from functools import lru_cache
+from threading import Lock
+from concurrent.futures import ThreadPoolExecutor
+import requests
+
+# Bounded per-instance cache. Never include credentials in URLs or cache keys.
+locks = [Lock() for _ in range(32)]
+cooldown = 0
+
+@lru_cache(maxsize=512)
+def cached(path, ticker, window):
+    global cooldown
+    params = {"symbol": ticker}
+    if path == "stock/metric":
+        params.update(metric="all")
+    if path == "company-news":
+        today = date.today()
+        params.update({"from": str(today - timedelta(days=7)), "to": str(today)})
+    if time.monotonic() < cooldown:
+        raise RuntimeError("Provider cooling down")
+    response = requests.get("https://finnhub.io/api/v1/" + path,
+        headers={"X-Finnhub-Token": os.environ["FINNHUB_API_KEY"]},
+        params=params, timeout=4, allow_redirects=False)
+    if response.status_code == 429:
+        cooldown = time.monotonic() + 60
+    response.raise_for_status()
+    data = response.json()
+    if not data or (isinstance(data, dict) and data.get("error")):
+        raise ValueError("No data")
+    if path == "company-news":
+        return data[:5]
+    return data
+
+def fetch(path, symbol, ttl):
+    with locks[hash((path, symbol)) % len(locks)]:
+        try:
+            return cached(path, symbol, int(time.time() // ttl))
+        except (requests.RequestException, ValueError, RuntimeError, TypeError):
+            return None
+
+def finnhub(symbol):
+    quote = fetch("quote", symbol, 30)
+    if not quote or not quote.get("c"):
+        return None
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        profile, metrics, stories = list(pool.map(
+            lambda pair: fetch(pair[0], symbol, pair[1]),
+            [("stock/profile2", 86400), ("stock/metric", 21600), ("company-news", 900)]))
+    profile = profile or {}
+    m = (metrics or {}).get("metric") or {}
+    def pct(key):
+        return m[key] / 100 if isinstance(m.get(key), (float, int)) else None
+    return {
+        "currentPrice": quote["c"], "timestamp": quote.get("t"),
+        "longName": profile.get("name"), "industry": profile.get("finnhubIndustry"),
+        "revenueGrowth": pct("revenueGrowthTTMYoy"),
+        "profitMargins": pct("netProfitMarginTTM"),
+        "grossMargins": pct("grossMarginTTM"),
+        "currentRatio": m.get("currentRatioQuarterly"), "trailingPE": m.get("peTTM"),
+        # Leave debt unscored until the provider ratio units are verified.
+        "stories": [{"title": s.get("headline"), "content": {"summary": s.get("summary")}}
+                    for s in stories or [] if isinstance(s, dict)]
+    }
+
 def get_stock_data(ticker):
-    t = yf.Ticker(ticker)
-    info = t.info
+    info = None
+    if os.getenv("FINNHUB_API_KEY") and os.getenv("VERCEL_ENV") == "preview":
+        info = finnhub(ticker)
+    source = "Finnhub" if info else "Yahoo Finance"
+    if not info:
+        t = yf.Ticker(ticker)
+        info = t.info
     if not info or (info.get("regularMarketPrice") is None and info.get("currentPrice") is None):
         return {"error": "Ticker not found or no data"}, 404
 
@@ -99,7 +177,7 @@ def get_stock_data(ticker):
     short_summary = " ".join(sentences[:3])
 
     growth = info.get("revenueGrowth")
-    profit_margin = info.get("profitMargins") or info.get("operatingMargins")
+    profit_margin = info.get("profitMargins")
     gross_margin = info.get("grossMargins")
     debt = info.get("debtToEquity")
     current_ratio = info.get("currentRatio")
@@ -114,7 +192,7 @@ def get_stock_data(ticker):
 
     news_items = []
     try:
-        raw_news = t.news or []
+        raw_news = info["stories"] if source == "Finnhub" else (t.news or [])
         for item in raw_news[:5]:
             content = item.get("content", {}) if isinstance(item, dict) else {}
             title = content.get("title") or item.get("title")
@@ -138,7 +216,7 @@ def get_stock_data(ticker):
     b_reason = "Clear business description available" if b_color == "green" else "Limited business information"
 
     n_color = "orange"
-    n_reason = "Recent news available — review for catalysts and risks"
+    n_reason = "Review recent news for catalysts and risks"
     if news_items:
         positive_words = ["rally", "gain", "upgrade", "beat", "growth", "positive", "strong"]
         negative_words = ["decline", "loss", "downgrade", "miss", "lawsuit", "risk", "fall"]
@@ -152,8 +230,13 @@ def get_stock_data(ticker):
             n_color = "red"
             n_reason = "Recent news contains concerning items"
 
-    colors = [b_color, g_color, m_color, d_color, v_color, a_color, n_color]
-    o_color, o_reason = aggregate_rating(colors)
+    if not news_items:
+        n_reason = "News unavailable"
+    colors = [color for color, value in zip(
+        [g_color, m_color, d_color, v_color],
+        [growth, profit_margin, debt if debt is not None and debt >= 0 else None,
+         pe if pe and pe > 0 else None]) if value is not None]
+    o_color, o_reason = aggregate_rating(colors if len(colors) >= 3 else [])
 
     bubbles = [
         {
@@ -170,7 +253,7 @@ def get_stock_data(ticker):
             "question": "Is the company growing?",
             "title": "Revenue & Growth",
             "color": g_color,
-            "answer": f"Recent year-over-year revenue growth: {growth*100:.1f}%" if growth else "Revenue growth data not available.",
+            "answer": f"Recent year-over-year revenue growth: {growth*100:.1f}%" if growth is not None else "Revenue growth data not available.",
             "reason": g_reason,
             "details": "Look for consistent multi-year growth. High growth can justify higher valuation."
         },
@@ -179,9 +262,9 @@ def get_stock_data(ticker):
             "question": "Is the company profitable?",
             "title": "Profitability & Margins",
             "color": m_color,
-            "answer": f"Profit margin: {profit_margin*100:.1f}%" if profit_margin else "Margin data not available.",
+            "answer": f"Profit margin: {profit_margin*100:.1f}%" if profit_margin is not None else "Margin data not available.",
             "reason": m_reason,
-            "details": f"Gross margin: {gross_margin*100:.1f}%" if gross_margin else "Gross margin N/A. Strong margins indicate pricing power and efficiency."
+            "details": f"Gross margin: {gross_margin*100:.1f}%" if gross_margin is not None else "Gross margin N/A. Strong margins indicate pricing power and efficiency."
         },
         {
             "id": 4,
@@ -221,17 +304,17 @@ def get_stock_data(ticker):
         },
         {
             "id": 8,
-            "question": "Overall buy signal?",
+            "question": "What do the fundamentals suggest?",
             "title": "Investment Roadmap Summary",
             "color": o_color,
             "answer": o_reason + "\n\nReview each step above. Green bubbles indicate strengths, orange mixed or neutral, red areas of concern. This is educational research support, not financial advice.",
-            "reason": "Based on the combination of the previous factors.",
+            "reason": "Uses available growth, net margin, debt and P/E. At least three are required.",
             "details": f"Factor colors: Business {b_color}, Growth {g_color}, Margins {m_color}, Balance Sheet {d_color}, Valuation {v_color}, Analysts {a_color}, News {n_color}."
         }
     ]
 
     return {
-        "ticker": ticker,
+        "ticker": ticker, "source": source, "asOf": info.get("timestamp") or info.get("regularMarketTime"),
         "name": name,
         "price": price,
         "bubbles": bubbles
@@ -242,24 +325,25 @@ class handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
         ticker = query.get("ticker", [""])[0].strip().upper()
-        if not ticker:
+        if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", ticker):
             self.send_response(400)
             self.send_header("Content-type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "private, no-store")
             self.end_headers()
-            self.wfile.write(json.dumps({"error": "Ticker required"}).encode())
+            self.wfile.write(json.dumps({"error": "Enter a valid ticker"}).encode())
             return
 
         try:
             data, status = get_stock_data(ticker)
             self.send_response(status)
             self.send_header("Content-type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "private, no-store")
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
-        except Exception as e:
-            self.send_response(500)
+        except Exception:
+            self.send_response(503)
+            self.send_header("Retry-After", "60")
             self.send_header("Content-type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "private, no-store")
             self.end_headers()
-            self.wfile.write(json.dumps({"error": str(e)}).encode())
+            self.wfile.write(json.dumps({"error": "Stock data temporarily unavailable. Try again in a minute."}).encode())
