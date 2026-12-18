@@ -176,7 +176,8 @@ def sec_json(url):
             or "StockResearchRoadmap/1.0 (https://github.com/ksarjib/stock-research-roadmap)"})
         if r.status_code in (403, 429):
             next_request = time.monotonic() + 120
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise ValueError(str(r.status_code))
         return r.json()
 
 @lru_cache(maxsize=2)
@@ -243,11 +244,14 @@ def filing(cik, window):
     return extract(data["facts"]["us-gaap"],cik)
 
 def edgar(ticker):
+    stage = "ticker lookup"
     try:
         cik = tickers(int(time.time()//86400)).get(ticker.replace(".", "-"))
+        stage = "company facts"
         return filing(cik,int(time.time()//21600)) if cik else {}
-    except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError):
-        return {}
+    except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError) as exc:
+        status = str(exc) if str(exc).isdigit() else type(exc).__name__
+        return {"notice": f"SEC {stage} unavailable ({status}). "}
 
 def get_stock_data(ticker):
     info = None
@@ -351,7 +355,7 @@ def get_stock_data(ticker):
         card["answer"] += "\n\n" + "\n".join([sec["label"]] + sec["lines"])
         card["details"] = " · ".join(["Current ratio from " + ("SEC" if "ratio" in sec else source)] if current_ratio is not None else []) + ("  Debt ratio from SEC." if "de" in sec else "") + "  " + card["details"]
     else:
-        card["details"] = "SEC balance sheet unavailable. " + card["details"]
+        card["details"] = sec.get("notice","SEC balance sheet unavailable. ") + card["details"]
     add("Valuation", "How much do investors pay for earnings?", vc,
         f"Trailing P/E   {pe:.1f}×" if pe is not None else "Trailing P/E unavailable",
         f"Investors pay about ${pe:.2f} for each $1 of profit per share over the past year." if vc != "gray" else "A useful price-to-earnings comparison needs positive earnings. Check earnings per share in the latest report.",
