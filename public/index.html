@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Stock Research Roadmap</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0f172a; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
+  .bubble {
+    width: 80px; height: 80px; border-radius: 40% 60% 50% 70% / 50% 40% 60% 50%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 1.1rem; cursor: pointer;
+    box-shadow: 0 6px 16px rgba(0,0,0,0.45);
+    transition: transform 0.2s, box-shadow 0.2s;
+    border: 3px solid rgba(255,255,255,0.2);
+    position: relative;
+  }
+  .bubble .emoji { font-size: 1.4rem; line-height: 1; margin-bottom: 2px; }
+  .bubble:active { transform: scale(0.93); }
+  .bubble.green { background: linear-gradient(135deg, #10b981, #059669); color: white; }
+  .bubble.orange { background: linear-gradient(135deg, #f59e0b, #d97706); color: white; }
+  .bubble.red { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; }
+  .roadmap-item { display: flex; align-items: center; width: 100%; margin: 12px 0; }
+  .roadmap-item.left { justify-content: flex-start; padding-left: 10%; }
+  .roadmap-item.right { justify-content: flex-end; padding-right: 10%; }
+  .connector-zig {
+    height: 32px; width: 2px; background: #334155; position: relative; margin: 0 auto;
+  }
+  .connector-zig::after {
+    content: ''; position: absolute; top: 0; left: 50%; width: 40px; height: 2px;
+    background: #475569; transform: translateX(-50%);
+  }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.7);
+    display: flex; align-items: flex-end; justify-content: center; z-index: 50;
+  }
+  .modal {
+    background: #1e293b; border-radius: 20px 20px 0 0; max-height: 85vh;
+    width: 100%; max-width: 480px; overflow-y: auto; padding: 1.5rem;
+    animation: slideUp 0.25s ease-out;
+  }
+  @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+  .color-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  .green-dot { background: #10b981; }
+  .orange-dot { background: #f59e0b; }
+  .red-dot { background: #ef4444; }
+</style>
+</head>
+<body class="min-h-screen">
+  <div class="max-w-md mx-auto px-4 py-6">
+    <header class="text-center mb-6">
+      <h1 class="text-2xl font-bold tracking-tight">Stock Research Roadmap</h1>
+      <p class="text-slate-400 text-sm mt-1">Ask the right questions. Rate each step. Build your own thesis.</p>
+    </header>
+
+    <div class="mb-6">
+      <div class="flex gap-2">
+        <input id="tickerInput" type="text" placeholder="Enter ticker (e.g. AAPL, TSLA, MSFT)" 
+               class="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+               autocomplete="off" autocapitalize="characters">
+        <button id="searchBtn" class="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-5 rounded-xl">
+          Research
+        </button>
+      </div>
+      <p id="errorMsg" class="text-red-400 text-sm mt-2 hidden"></p>
+    </div>
+
+    <div id="stockHeader" class="hidden mb-6 text-center">
+      <h2 id="companyName" class="text-xl font-bold"></h2>
+      <p id="tickerPrice" class="text-slate-400"></p>
+    </div>
+
+    <div id="roadmap" class="flex flex-col items-center"></div>
+
+    <p class="text-center text-xs text-slate-500 mt-8">
+      Educational tool only. Not financial advice. Always do your own due diligence.
+    </p>
+  </div>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden" onclick="closeModal(event)">
+    <div class="modal" onclick="event.stopPropagation()">
+      <div class="flex justify-between items-start mb-3">
+        <div>
+          <div class="flex items-center gap-2 mb-1">
+            <span id="modalColorDot" class="color-dot"></span>
+            <h3 id="modalTitle" class="font-bold text-lg"></h3>
+          </div>
+          <p id="modalQuestion" class="text-slate-400 text-sm"></p>
+        </div>
+        <button onclick="closeModal()" class="text-slate-400 text-2xl leading-none">&times;</button>
+      </div>
+      <div class="bg-slate-800/50 rounded-xl p-4 mb-3">
+        <p id="modalAnswer" class="whitespace-pre-line text-sm leading-relaxed"></p>
+      </div>
+      <div class="text-sm">
+        <p class="font-semibold text-slate-300">Rating rationale</p>
+        <p id="modalReason" class="text-slate-400 mt-1"></p>
+        <p id="modalDetails" class="text-slate-500 text-xs mt-2"></p>
+      </div>
+    </div>
+  </div>
+
+<script>
+let currentBubbles = [];
+
+document.getElementById('searchBtn').addEventListener('click', research);
+document.getElementById('tickerInput').addEventListener('keypress', e => {
+  if (e.key === 'Enter') research();
+});
+
+async function research() {
+  const ticker = document.getElementById('tickerInput').value.trim().toUpperCase();
+  const errorMsg = document.getElementById('errorMsg');
+  const roadmap = document.getElementById('roadmap');
+  const stockHeader = document.getElementById('stockHeader');
+  errorMsg.classList.add('hidden');
+  if (!ticker) {
+    errorMsg.textContent = 'Please enter a ticker symbol.';
+    errorMsg.classList.remove('hidden');
+    return;
+  }
+  roadmap.innerHTML = '<p class="text-slate-400 py-10">Researching ' + ticker + '...</p>';
+  stockHeader.classList.add('hidden');
+  try {
+    const res = await fetch('/api/stock?ticker=' + encodeURIComponent(ticker));
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      throw new Error(data.error || 'Failed to load data');
+    }
+    document.getElementById('companyName').textContent = data.name;
+    document.getElementById('tickerPrice').textContent = data.price ? '$' + Number(data.price).toFixed(2) : ticker;
+    stockHeader.classList.remove('hidden');
+    currentBubbles = data.bubbles;
+    renderRoadmap(data.bubbles);
+  } catch (err) {
+    roadmap.innerHTML = '';
+    errorMsg.textContent = err.message || 'Could not fetch data. Check the ticker and try again.';
+    errorMsg.classList.remove('hidden');
+  }
+}
+
+function renderRoadmap(bubbles) {
+  const roadmap = document.getElementById('roadmap');
+  roadmap.innerHTML = '';
+  const emojis = ['💼', '📈', '💰', '🏦', '📊', '👥', '📰', '🎯'];
+  bubbles.forEach((b, i) => {
+    const item = document.createElement('div');
+    item.className = 'roadmap-item ' + (i % 2 === 0 ? 'left' : 'right');
+    const bubble = document.createElement('div');
+    bubble.className = `bubble ${b.color}`;
+    bubble.innerHTML = `<span class="emoji">${emojis[i] || '⭐'}</span><span>${b.id}</span>`;
+    bubble.title = b.question;
+    bubble.onclick = () => openModal(b);
+    const label = document.createElement('p');
+    label.className = 'text-xs text-slate-400 ml-3 max-w-[160px] leading-tight';
+    if (i % 2 !== 0) label.className += ' text-right mr-3 ml-0';
+    label.textContent = b.title;
+    item.appendChild(bubble);
+    item.appendChild(label);
+    roadmap.appendChild(item);
+    if (i < bubbles.length - 1) {
+      const conn = document.createElement('div');
+      conn.className = 'connector-zig';
+      roadmap.appendChild(conn);
+    }
+  });
+}
+
+function openModal(b) {
+  document.getElementById('modalTitle').textContent = b.title;
+  document.getElementById('modalQuestion').textContent = b.question;
+  document.getElementById('modalAnswer').textContent = b.answer;
+  document.getElementById('modalReason').textContent = b.reason;
+  document.getElementById('modalDetails').textContent = b.details || '';
+  const dot = document.getElementById('modalColorDot');
+  dot.className = 'color-dot ' + b.color + '-dot';
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeModal(e) {
+  if (e && e.target !== document.getElementById('modalBackdrop') && e.type !== 'click') return;
+  document.getElementById('modalBackdrop').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+// Close on escape
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeModal();
+});
+</script>
+</body>
+</html>
