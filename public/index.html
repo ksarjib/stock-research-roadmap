@@ -142,7 +142,7 @@ async function research() {
     document.getElementById('tickerPrice').textContent = data.price ? '$' + Number(data.price).toFixed(2) : ticker;
     if (data.source) document.getElementById('tickerPrice').textContent += ' · ' + data.source + (data.asOf ? ' · Quote as of ' + new Date(data.asOf * 1000).toLocaleString() : '');
     stockHeader.classList.remove('hidden');
-    document.getElementById('filings').href='https://www.sec.gov/edgar/browse/?CIK='+encodeURIComponent(data.ticker);
+    document.getElementById('filings').dataset.base='https://www.sec.gov/edgar/browse/?CIK='+encodeURIComponent(data.ticker);
     currentBubbles = data.bubbles;
     renderRoadmap(data.bubbles);
   } catch (err) {
@@ -195,6 +195,9 @@ function renderRoadmap(bubbles) {
 }
 
 function openModal(b) {
+  const filing = document.getElementById('filings');
+  filing.href = b.url || filing.dataset.base;
+  filing.textContent = b.url ? (b.id === 4 ? 'Open balance sheet filing ↗' : 'Open latest annual filing ↗') : 'Check company filings on SEC EDGAR ↗';
   document.getElementById('modalTitle').textContent = b.title;
   document.getElementById('modalQuestion').textContent = meanings[b.color]+' · '+b.question;
   document.querySelector('.modal').scrollTop=0;
