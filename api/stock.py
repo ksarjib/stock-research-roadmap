@@ -475,12 +475,12 @@ For summary weigh strengths against missing evidence. For news distinguish headl
 Never invent numbers, customers, products, events or sources. No predictions, trading advice or price targets.
 Use at most 35 words per field. No markdown. No internal reasoning. /no_think"""
     r = requests.post("https://ai-gateway.vercel.sh/v1/chat/completions",
-        headers={"Authorization":"Bearer " + token}, timeout=22, allow_redirects=False,
-        json={"model":MODEL,"max_tokens":1400,"response_format":{"type":"json_object"},
+        headers={"Authorization":"Bearer " + token}, timeout=55, allow_redirects=False,
+        json={"model":MODEL,"max_tokens":4096,"reasoning_effort":"none","response_format":{"type":"json_object"},
               "messages":[{"role":"system","content":prompt},{"role":"user","content":evidence}]})
     if r.status_code != 200:
         raise ValueError("gateway-"+str(r.status_code))
-    raw = r.json()["choices"][0]["message"]["content"]
+    raw = r.json()["choices"][0]["message"]["content"].split("</think>")[-1]
     lesson = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
     result = {}
     for key in ("meaning","risk","check"):
