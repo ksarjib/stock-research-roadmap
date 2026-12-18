@@ -179,7 +179,7 @@ def sec_json(url):
         time.sleep(max(0, wait))
         next_request = time.monotonic() + 0.25
         r = requests.get(url, timeout=5, headers={"User-Agent": os.getenv("SEC_USER_AGENT")
-            or "StockResearchRoadmap/1.0 (https://github.com/ksarjib/stock-research-roadmap)"})
+            or "StockResearchRoadmap/1.0 (https://stocksteps-lab.vercel.app)"})
         if r.status_code in (403, 429):
             next_request = time.monotonic() + 120
         if r.status_code >= 400:
