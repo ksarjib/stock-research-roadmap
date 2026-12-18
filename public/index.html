@@ -120,7 +120,7 @@ async function research() {
     errorMsg.classList.remove('hidden');
     return;
   }
-  roadmap.innerHTML = '<p class="text-slate-400 py-10">Researching ' + ticker + '...</p>';
+  roadmap.textContent = 'Researching ' + ticker + '...';
   stockHeader.classList.add('hidden');
   try {
     const res = await fetch('/api/stock?ticker=' + encodeURIComponent(ticker));
@@ -130,6 +130,7 @@ async function research() {
     }
     document.getElementById('companyName').textContent = data.name;
     document.getElementById('tickerPrice').textContent = data.price ? '$' + Number(data.price).toFixed(2) : ticker;
+    if (data.source) document.getElementById('tickerPrice').textContent += ' · ' + data.source + (data.asOf ? ' · Quote as of ' + new Date(data.asOf * 1000).toLocaleString() : '');
     stockHeader.classList.remove('hidden');
     currentBubbles = data.bubbles;
     renderRoadmap(data.bubbles);
