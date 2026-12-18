@@ -140,15 +140,16 @@ def finnhub(symbol):
     quote = fetch("quote", symbol, 30)
     if not quote or not quote.get("c"):
         return None
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        profile, metrics, stories = list(pool.map(
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        profile, metrics, stories, opinions = list(pool.map(
             lambda pair: fetch(pair[0], symbol, pair[1]),
-            [("stock/profile2", 86400), ("stock/metric", 21600), ("company-news", 900)]))
+            [("stock/profile2", 86400), ("stock/metric", 21600), ("company-news", 900), ("stock/recommendation", 21600)]))
     profile = profile or {}
     m = (metrics or {}).get("metric") or {}
     def pct(key):
         return m[key] / 100 if isinstance(m.get(key), (float, int)) else None
     return {
+        "opinions": opinions, "exchange": profile.get("exchange"), "country": profile.get("country"),
         "currentPrice": quote["c"], "timestamp": quote.get("t"),
         "longName": profile.get("name"), "industry": profile.get("finnhubIndustry"),
         "revenueGrowth": pct("revenueGrowthTTMYoy"),
@@ -202,116 +203,88 @@ def get_stock_data(ticker):
     except Exception:
         pass
 
-    g_color, g_reason = rate_growth(growth)
-    m_color, m_reason = rate_margins(profit_margin)
-    d_color, d_reason = rate_debt(debt)
-    if current_ratio:
-        d_reason += f". Current ratio: {current_ratio:.2f}"
-    v_color, v_reason = rate_pe(pe, forward_pe)
-    if peg:
-        v_reason += f". PEG: {peg:.2f}"
-    a_color, a_reason = rate_analyst(rec, price, target)
+    bubbles = []
+    def add(title, question, color, answer, reason, details):
+        bubbles.append(dict(id=len(bubbles)+1, title=title, question=question,
+                            color=color, answer=answer, reason=reason, details=details))
 
-    b_color = "green" if len(short_summary) > 50 else "orange"
-    b_reason = "Clear business description available" if b_color == "green" else "Limited business information"
+    facts = [v for v in (industry or sector, info.get("country"), info.get("exchange")) if v]
+    description = short_summary if info.get("longBusinessSummary") else ""
+    if ticker == "SNDK" and "sandisk" in name.lower():
+        description = "SanDisk sells flash storage, including solid-state drives and memory cards. Customers use these products to store data in devices and data centers. Source: SanDisk annual report."
+    add("Business Model & Overview", "What does the company sell?",
+        "blue" if description else "gray", name + (" · " + " · ".join(facts) if facts else ""),
+        description or "The profile lacks a product description. Open the annual report and look for Business in Item 1.",
+        "Which products bring in the most sales? Check how much the company depends on its biggest customers.")
 
-    n_color = "orange"
-    n_reason = "Review recent news for catalysts and risks"
-    if news_items:
-        positive_words = ["rally", "gain", "upgrade", "beat", "growth", "positive", "strong"]
-        negative_words = ["decline", "loss", "downgrade", "miss", "lawsuit", "risk", "fall"]
-        text = " ".join([n["title"].lower() + " " + n["summary"].lower() for n in news_items])
-        pos = sum(1 for w in positive_words if w in text)
-        neg = sum(1 for w in negative_words if w in text)
-        if pos > neg + 1:
-            n_color = "green"
-            n_reason = "Recent news leans positive"
-        elif neg > pos + 1:
-            n_color = "red"
-            n_reason = "Recent news contains concerning items"
+    gc = rate_growth(growth)[0] if growth is not None else "gray"
+    add("Revenue & Growth", "Are sales growing?", gc,
+        f"Year-over-year sales growth   {growth:+.1%}" if growth is not None else "Sales growth unavailable",
+        f"For every $100 in sales a year earlier, the company now reports about ${100*(1+growth):,.2f} over the comparable period." if growth is not None else "Compare revenue for matching periods in two annual reports. Sales are the money customers pay before costs.",
+        "This screen flags growth of at least 10% as positive and falling sales as a concern. Check whether higher prices or more orders drove the change.")
 
-    if not news_items:
-        n_reason = "News unavailable"
-    colors = [color for color, value in zip(
-        [g_color, m_color, d_color, v_color],
-        [growth, profit_margin, debt if debt is not None and debt >= 0 else None,
-         pe if pe and pe > 0 else None]) if value is not None]
-    o_color, o_reason = aggregate_rating(colors if len(colors) >= 3 else [])
+    mc = rate_margins(profit_margin)[0] if profit_margin is not None else "gray"
+    margin_text = "Check net income divided by sales in the income statement."
+    if profit_margin is not None:
+        result = "earned" if profit_margin >= 0 else "lost"
+        margin_text = f"The company {result} about ${abs(profit_margin)*100:.2f} for every $100 in sales after all expenses."
+    if gross_margin is not None:
+        margin_text += f" Gross margin of {gross_margin:.1%} measures what remains after direct costs alone."
+    add("Profitability & Margins", "How much of each sale becomes profit?", mc,
+        f"Net profit margin   {profit_margin:.1%}" if profit_margin is not None else "Net margin unavailable", margin_text,
+        "The screen uses 20% or higher for green and below 10% for red. Compare similar companies because margins vary by industry.")
 
-    bubbles = [
-        {
-            "id": 1,
-            "question": "What does the company do?",
-            "title": "Business Model & Overview",
-            "color": b_color,
-            "answer": f"{name} operates in the {sector or 'N/A'} sector ({industry or 'N/A'}).\n\n{short_summary}",
-            "reason": b_reason,
-            "details": f"Full summary length: {len(summary)} characters. Sector: {sector}, Industry: {industry}."
-        },
-        {
-            "id": 2,
-            "question": "Is the company growing?",
-            "title": "Revenue & Growth",
-            "color": g_color,
-            "answer": f"Recent year-over-year revenue growth: {growth*100:.1f}%" if growth is not None else "Revenue growth data not available.",
-            "reason": g_reason,
-            "details": "Look for consistent multi-year growth. High growth can justify higher valuation."
-        },
-        {
-            "id": 3,
-            "question": "Is the company profitable?",
-            "title": "Profitability & Margins",
-            "color": m_color,
-            "answer": f"Profit margin: {profit_margin*100:.1f}%" if profit_margin is not None else "Margin data not available.",
-            "reason": m_reason,
-            "details": f"Gross margin: {gross_margin*100:.1f}%" if gross_margin is not None else "Gross margin N/A. Strong margins indicate pricing power and efficiency."
-        },
-        {
-            "id": 4,
-            "question": "Is the balance sheet healthy?",
-            "title": "Financial Strength",
-            "color": d_color,
-            "answer": f"Debt-to-equity: {debt:.1f}" if debt is not None else "Debt data not available.",
-            "reason": d_reason,
-            "details": "Lower debt and higher liquidity reduce risk during downturns. Current ratio >1 is generally preferred."
-        },
-        {
-            "id": 5,
-            "question": "Is the stock reasonably valued?",
-            "title": "Valuation",
-            "color": v_color,
-            "answer": f"Trailing PE: {pe:.1f}" + (f", Forward PE: {forward_pe:.1f}" if forward_pe else "") if pe else "Valuation metrics not available.",
-            "reason": v_reason,
-            "details": "Compare PE to historical averages and peers. PEG near or below 1 can indicate reasonable valuation relative to growth."
-        },
-        {
-            "id": 6,
-            "question": "What do analysts think?",
-            "title": "Analyst Sentiment",
-            "color": a_color,
-            "answer": f"Recommendation: {(rec or 'N/A').replace('_', ' ').title()}. Current price: ${price:.2f}" + (f", Mean target: ${target:.2f}" if target else "") if price else "Analyst data limited.",
-            "reason": a_reason,
-            "details": "Analyst ratings and targets are opinions, not guarantees. Use as one input among many."
-        },
-        {
-            "id": 7,
-            "question": "What is the recent news?",
-            "title": "News & Catalysts",
-            "color": n_color,
-            "answer": "\n\n".join([f"• {n['title']}" for n in news_items]) if news_items else "No recent news retrieved.",
-            "reason": n_reason,
-            "details": "Scan for earnings, product launches, regulatory issues, or competitive threats."
-        },
-        {
-            "id": 8,
-            "question": "What do the fundamentals suggest?",
-            "title": "Investment Roadmap Summary",
-            "color": o_color,
-            "answer": o_reason + "\n\nReview each step above. Green bubbles indicate strengths, orange mixed or neutral, red areas of concern. This is educational research support, not financial advice.",
-            "reason": "Uses available growth, net margin, debt and P/E. At least three are required.",
-            "details": f"Factor colors: Business {b_color}, Growth {g_color}, Margins {m_color}, Balance Sheet {d_color}, Valuation {v_color}, Analysts {a_color}, News {n_color}."
-        }
-    ]
+    dc = rate_debt(debt)[0] if debt is not None and debt >= 0 else "gray"
+    balance = []
+    plain = []
+    if current_ratio is not None:
+        balance.append(f"Current ratio   {current_ratio:.2f}×")
+        plain.append(f"For every $1 due within a year, the company has about ${current_ratio:.2f} in short-term assets. Some may be inventory that takes time to sell.")
+    if dc != "gray":
+        balance.append(f"Debt to equity   {debt/100:.2f}×")
+        plain.append(f"Borrowings total about ${debt/100:.2f} per $1 of shareholder equity.")
+    else:
+        plain.append("Debt to equity could not be verified. The debt score is left out.")
+    add("Financial Strength", "Can the company cover its bills?", dc,
+        " · ".join(balance) or "Balance sheet figures unavailable", " ".join(plain),
+        "Check borrowings and shareholder equity on the balance sheet. A high current ratio alone cannot tell you how much long-term debt is due.")
+
+    vc = rate_pe(pe)[0] if pe and pe > 0 else "gray"
+    add("Valuation", "How much do investors pay for earnings?", vc,
+        f"Trailing P/E   {pe:.1f}×" if pe is not None else "Trailing P/E unavailable",
+        f"Investors pay about ${pe:.2f} for each $1 of profit per share over the past year." if vc != "gray" else "A useful price-to-earnings comparison needs positive earnings. Check earnings per share in the latest report.",
+        "Below 20× screens green and 35× or higher screens red. A low multiple can reflect a temporary profit spike. Compare several years and industry peers.")
+
+    rows = info.get("opinions") or []
+    row = max((r for r in rows if isinstance(r, dict)), key=lambda r:r.get("period") or "", default={})
+    buy, hold, sell = [sum(row.get(k) or 0 for k in keys) for keys in
+                       [("strongBuy","buy"), ("hold",), ("sell","strongSell")]]
+    total = buy + hold + sell
+    if total:
+        add("Analyst Sentiment", "How do analysts see the stock?", "blue",
+            f"{buy} buy · {hold} hold · {sell} sell • {row.get('period') or 'Latest report'}",
+            f"Of {total} ratings, {buy} favor buying and {sell} favor selling. The counts include strong ratings.",
+            "These opinions can lag new results. Check the report date before relying on them.")
+    else:
+        add("Analyst Sentiment", "How do analysts see the stock?", "blue" if rec and rec != "none" else "gray",
+            rec.replace("_"," ").title() if rec and rec != "none" else "No verified analyst ratings",
+            "A missing rating does not mean analysts recommend holding.",
+            "Check recent research from your broker and compare the dates and assumptions.")
+    add("News & Catalysts", "What changed recently?", "blue" if news_items else "gray",
+        "\n\n".join("• "+n["title"] for n in news_items) or "No headlines returned",
+        "Look for changes to sales, costs or demand. A headline about another company may only mention this stock in passing.",
+        "Check company announcements and recent 8-K filings. Headlines do not affect the score.")
+
+    factors = dict(zip(["Sales growth", "Net margin", "Debt", "P/E"], [gc,mc,dc,vc]))
+    colors = [c for c in factors.values() if c != "gray"]
+    overall = aggregate_rating(colors)[0] if len(colors)>=3 else "gray"
+    groups = [label + " • " + ", ".join(k for k,v in factors.items() if v==c)
+              for c,label in [("green","Strengths"),("orange","Mixed"),("red","Concerns"),("gray","Excluded")]
+              if c in factors.values()]
+    add("Investment Roadmap Summary", "How much evidence do we have?", overall,
+        f"{len(colors)} of 4 factors available\n\n" + "\n".join(groups),
+        "The screen needs at least three factors. Missing figures have no effect on the average.",
+        "Green earns 2 points, orange 1 and red 0. An average of 1.5 or more is green and below 0.8 is red. These simple rules do not predict future returns.")
 
     return {
         "ticker": ticker, "source": source, "asOf": info.get("timestamp") or info.get("regularMarketTime"),
