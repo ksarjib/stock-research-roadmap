@@ -161,6 +161,94 @@ def finnhub(symbol):
                     for s in stories or [] if isinstance(s, dict)]
     }
 
+sec_lock = Lock()
+next_request = 0
+
+def sec_json(url):
+    global next_request
+    with sec_lock:
+        wait = next_request - time.monotonic()
+        if wait > 1:
+            raise ValueError("Cooldown")
+        time.sleep(max(0, wait))
+        next_request = time.monotonic() + 0.25
+        r = requests.get(url, timeout=5, headers={"User-Agent": os.getenv("SEC_USER_AGENT")
+            or "StockResearchRoadmap/1.0 (https://github.com/ksarjib/stock-research-roadmap)"})
+        if r.status_code in (403, 429):
+            next_request = time.monotonic() + 120
+        r.raise_for_status()
+        return r.json()
+
+@lru_cache(maxsize=2)
+def tickers(day):
+    raw = sec_json("https://www.sec.gov/files/company_tickers.json")
+    return {r["ticker"]: int(r["cik_str"]) for r in raw.values()}
+
+def money(v):
+    for scale, unit in [(1e12,"T"),(1e9,"B"),(1e6,"M"),(1e3,"K")]:
+        if abs(v) >= scale:
+            return f"${v/scale:,.2f}{unit}"
+    return f"${v:,.0f}"
+
+def extract(tags, cik):
+    def rows(tag):
+        for r in tags.get(tag,{}).get("units",{}).get("USD",[]):
+            if (r.get("form") in ("10-Q","10-K","10-Q/A","10-K/A")
+                and isinstance(r.get("val"), (int,float))
+                and re.fullmatch(r"\d{10}-\d{2}-\d{6}",r.get("accn",""))):
+                yield r
+    def link(r):
+        acc = r["accn"]
+        return f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{acc}-index.html"
+    out = {}
+    a = max(rows("Assets"), key=lambda r:(r["end"],r["filed"],r["accn"]), default=None)
+    if a:
+        def value(tag):
+            return next((r["val"] for r in rows(tag) if not r.get("start")
+                         and (r["end"],r["accn"]) == (a["end"],a["accn"])),None)
+        eq = value("StockholdersEquity")
+        cash = value("CashAndCashEquivalentsAtCarryingValue")
+        ca, cl = value("AssetsCurrent"), value("LiabilitiesCurrent")
+        short, long = value("DebtCurrent"), value("LongTermDebtNoncurrent")
+        debt = value("LongTermDebtAndShortTermBorrowings")
+        if debt is None and short is not None and long is not None:
+            debt = short + long
+        fields = [("Cash and equivalents", cash), ("Borrowings", debt), ("Shareholder equity", eq)]
+        if debt is None:
+            fields += [("Current debt",short),("Noncurrent debt",long)]
+        out.update(url=link(a), label=f"SEC {a['form']} · Period ended {a['end']} · Filed {a['filed']}",
+                   lines=[f"{k}   {money(v)}" for k,v in fields if v is not None])
+        if 0 <= (date.today()-date.fromisoformat(a["end"])).days <= 200:
+            if cl and cl > 0 and ca is not None:
+                out["ratio"] = ca/cl
+            if eq and eq > 0 and debt is not None and debt >= 0:
+                out["de"] = debt*100/eq
+    annual = {}
+    for tag in ("RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet"):
+        for r in rows(tag):
+            if not r.get("start") or not r["form"].startswith("10-K"):
+                continue
+            span = (date.fromisoformat(r["end"])-date.fromisoformat(r["start"])).days
+            if 350 <= span <= 380 and r["filed"] > annual.get(r["end"],{}).get("filed",""):
+                annual[r["end"]] = r
+    if annual:
+        ends = sorted(annual,reverse=True)[:5]
+        out["history"] = [f"{end}   {money(annual[end]['val'])}" for end in ends]
+        out["annual"] = link(annual[ends[0]])
+    return out
+
+@lru_cache(maxsize=256)
+def filing(cik, window):
+    data = sec_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
+    return extract(data["facts"]["us-gaap"],cik)
+
+def edgar(ticker):
+    try:
+        cik = tickers(int(time.time()//86400)).get(ticker.replace(".", "-"))
+        return filing(cik,int(time.time()//21600)) if cik else {}
+    except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError):
+        return {}
+
 def get_stock_data(ticker):
     info = None
     if os.getenv("FINNHUB_API_KEY") and os.getenv("VERCEL_ENV") == "preview":
@@ -234,6 +322,13 @@ def get_stock_data(ticker):
         f"Net profit margin   {profit_margin:.1%}" if profit_margin is not None else "Net margin unavailable", margin_text,
         "The screen uses 20% or higher for green and below 10% for red. Compare similar companies because margins vary by industry.")
 
+    sec = edgar(ticker)
+    if sec.get("history"):
+        bubbles[1]["answer"] += "\n\nSEC annual sales · Fiscal year ended\n" + "\n".join(sec["history"])
+        bubbles[1]["url"] = sec["annual"]
+        bubbles[0]["url"] = sec["annual"]
+    debt = sec.get("de", debt)
+    current_ratio = sec.get("ratio", current_ratio)
     dc = rate_debt(debt)[0] if debt is not None and debt >= 0 else "gray"
     balance = []
     plain = []
@@ -250,6 +345,13 @@ def get_stock_data(ticker):
         "Check borrowings and shareholder equity on the balance sheet. A high current ratio alone cannot tell you how much long-term debt is due.")
 
     vc = rate_pe(pe)[0] if pe and pe > 0 else "gray"
+    card = bubbles[3]
+    if sec.get("url"):
+        card["url"] = sec["url"]
+        card["answer"] += "\n\n" + "\n".join([sec["label"]] + sec["lines"])
+        card["details"] = " · ".join(["Current ratio from " + ("SEC" if "ratio" in sec else source)] if current_ratio is not None else []) + ("  Debt ratio from SEC." if "de" in sec else "") + "  " + card["details"]
+    else:
+        card["details"] = "SEC balance sheet unavailable. " + card["details"]
     add("Valuation", "How much do investors pay for earnings?", vc,
         f"Trailing P/E   {pe:.1f}×" if pe is not None else "Trailing P/E unavailable",
         f"Investors pay about ${pe:.2f} for each $1 of profit per share over the past year." if vc != "gray" else "A useful price-to-earnings comparison needs positive earnings. Check earnings per share in the latest report.",
