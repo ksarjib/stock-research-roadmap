@@ -45,6 +45,14 @@
   .green-dot { background: #10b981; }
   .orange-dot { background: #f59e0b; }
   .red-dot { background: #ef4444; }
+.blue-dot,.bubble.blue{background:#3475b9;color:white}
+.gray-dot,.bubble.gray{background:#64748b;color:white}
+#legend{display:flex;justify-content:center;gap:8px 14px;flex-wrap:wrap;font-size:13px;color:#dbeafe;margin:16px auto}
+#legend span{white-space:nowrap}
+#legend i{width:10px;height:10px}
+#modalDetails,#modalReason{color:#cbd5e1;font-size:14px;line-height:1.6}
+.modal{max-height:82dvh;padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+.bubble{flex-shrink:0}
 </style>
 </head>
 <body class="min-h-screen">
@@ -69,6 +77,7 @@
     <div id="stockHeader" class="hidden mb-6 text-center">
       <h2 id="companyName" class="text-xl font-bold"></h2>
       <p id="tickerPrice" class="text-slate-400"></p>
+      <div id="legend" aria-label="Bubble color key"></div>
     </div>
 
     <div id="roadmap" class="flex flex-col items-center"></div>
@@ -94,9 +103,10 @@
         <p id="modalAnswer" class="whitespace-pre-line text-sm leading-relaxed"></p>
       </div>
       <div class="text-sm">
-        <p class="font-semibold text-slate-300">Rating rationale</p>
+        <p class="font-semibold text-slate-300">In plain English</p>
         <p id="modalReason" class="text-slate-400 mt-1"></p>
         <p id="modalDetails" class="text-slate-500 text-xs mt-2"></p>
+        <a id="filings" class="block mt-4 text-sky-300 underline" target="_blank" rel="noopener noreferrer">Check company filings on SEC EDGAR ↗</a>
       </div>
     </div>
   </div>
@@ -132,6 +142,7 @@ async function research() {
     document.getElementById('tickerPrice').textContent = data.price ? '$' + Number(data.price).toFixed(2) : ticker;
     if (data.source) document.getElementById('tickerPrice').textContent += ' · ' + data.source + (data.asOf ? ' · Quote as of ' + new Date(data.asOf * 1000).toLocaleString() : '');
     stockHeader.classList.remove('hidden');
+    document.getElementById('filings').href='https://www.sec.gov/edgar/browse/?CIK='+encodeURIComponent(data.ticker);
     currentBubbles = data.bubbles;
     renderRoadmap(data.bubbles);
   } catch (err) {
@@ -141,14 +152,24 @@ async function research() {
   }
 }
 
+const meanings={green:'Strength',orange:'Mixed',red:'Concern',blue:'Context',gray:'Limited data'};
 function renderRoadmap(bubbles) {
+  const legend=document.getElementById('legend');
+  legend.replaceChildren();
+  for(const [color,title] of Object.entries(meanings)){
+    const entry=document.createElement('span'), dot=document.createElement('i');
+    dot.className='color-dot '+color+'-dot';
+    entry.append(dot,title);
+    legend.append(entry);
+  }
   const roadmap = document.getElementById('roadmap');
   roadmap.innerHTML = '';
   const emojis = ['💼', '📈', '💰', '🏦', '📊', '👥', '📰', '🎯'];
   bubbles.forEach((b, i) => {
     const item = document.createElement('div');
     item.className = 'roadmap-item ' + (i % 2 === 0 ? 'left' : 'right');
-    const bubble = document.createElement('div');
+    const bubble = document.createElement('button');
+    bubble.setAttribute('aria-label', b.title+' · '+meanings[b.color]);
     bubble.className = `bubble ${b.color}`;
     bubble.innerHTML = `<span class="emoji">${emojis[i] || '⭐'}</span><span>${b.id}</span>`;
     bubble.title = b.question;
@@ -157,6 +178,11 @@ function renderRoadmap(bubbles) {
     label.className = 'text-xs text-slate-400 ml-3 max-w-[160px] leading-tight';
     if (i % 2 !== 0) label.className += ' text-right mr-3 ml-0';
     label.textContent = b.title;
+    const status=document.createElement('strong');
+    status.style.cssText='display:block;margin-top:5px;color:#e2e8f0';
+    status.textContent=meanings[b.color];
+    label.append(status);
+    label.onclick=()=>openModal(b);
     item.appendChild(bubble);
     item.appendChild(label);
     roadmap.appendChild(item);
@@ -170,7 +196,8 @@ function renderRoadmap(bubbles) {
 
 function openModal(b) {
   document.getElementById('modalTitle').textContent = b.title;
-  document.getElementById('modalQuestion').textContent = b.question;
+  document.getElementById('modalQuestion').textContent = meanings[b.color]+' · '+b.question;
+  document.querySelector('.modal').scrollTop=0;
   document.getElementById('modalAnswer').textContent = b.answer;
   document.getElementById('modalReason').textContent = b.reason;
   document.getElementById('modalDetails').textContent = b.details || '';
